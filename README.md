@@ -26,11 +26,6 @@ Un archivo, sin instalación ni servidor. Hecho por [NMFT Studio](https://nmft.a
 | Mover | Arrastrá un objeto. Tocá el cuenco para hacerlo sonar |
 | Quitar | Elimina el objeto seleccionado |
 
-## Cómo usarlo
-
-Abrí `suna.html` en un navegador moderno (Chrome, Edge, Firefox o Safari, en escritorio o celular). No necesita build ni dependencias locales.
-
-Para publicarlo en GitHub Pages, renombrá el archivo a `index.html`, subilo al repositorio y activá Pages desde *Settings → Pages*.
 
 ## Tecnología
 
@@ -61,14 +56,6 @@ README.md
 - Al mover un objeto, los anillos de arena que dejó quedan en su lugar, y se limpian con la herramienta de alisar.
 - El Buda es un sprite fijo: no rota ni cambia con la luz de la escena.
 
-## Ideas para seguir
-
-- Linterna de piedra, bonsái o arbusto podado.
-- Rotar y escalar objetos, y deshacer el último trazo.
-- Rastrillo con patrones (olas, espirales).
-- Exportar el jardín como imagen.
-- Distintos materiales para el Buda (piedra, bronce, musgo).
-
----
+```
 
 Hecho en Calamuchita, Córdoba, Argentina · [nmft.ar](https://nmft.ar)
