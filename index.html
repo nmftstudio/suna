@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>Copiloto · NMFT STUDIO</title>
+<meta name="description" content="Copiloto: un acompañante de ruta por voz que corre 100% en tu navegador, sin servidor.">
+<style>
+:root{--bg:#0b0f14;--fg:#e8eef5;--mut:#8a97a8;--acc:#5eead4;--acc2:#f59e0b;--card:#131a22}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);display:flex;justify-content:center}
+main{width:100%;max-width:520px;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px 0}
+header{text-align:center}
+header small{color:var(--mut);letter-spacing:.18em;font-size:11px}
+h1{margin:2px 0 0;font-size:26px}
+#orb{width:min(62vw,260px);aspect-ratio:1;border-radius:50%;border:0;cursor:pointer;margin:10px 0;
+background:radial-gradient(circle at 35% 30%,#99f6e4,var(--acc) 45%,#0f766e);color:#042f2e;font-weight:700;font-size:18px;
+box-shadow:0 0 0 0 rgba(94,234,212,.5);transition:transform .2s,filter .2s}
+#orb:active{transform:scale(.97)}
+#orb[data-s=loading]{filter:grayscale(.7);animation:pulse 2s infinite}
+#orb[data-s=listening]{animation:pulse 1.6s infinite}
+#orb[data-s=rec]{background:radial-gradient(circle at 35% 30%,#fde68a,var(--acc2) 50%,#b45309);animation:pulse .8s infinite}
+#orb[data-s=thinking]{filter:hue-rotate(60deg);animation:spin 1.2s linear infinite}
+#orb[data-s=speaking]{animation:pulse .6s infinite;filter:hue-rotate(-30deg)}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(94,234,212,.5)}100%{box-shadow:0 0 0 38px rgba(94,234,212,0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+#status{margin:0;font-size:18px;min-height:1.5em;text-align:center}
+progress{width:100%;height:8px;accent-color:var(--acc)}
+progress[hidden]{display:none}
+#log{width:100%;flex:1;overflow-y:auto;max-height:34vh;display:flex;flex-direction:column;gap:8px}
+.m{padding:9px 12px;border-radius:12px;background:var(--card);max-width:88%}
+.m.u{align-self:flex-end;background:#1d2b3a}
+.bar{display:flex;gap:8px;width:100%}
+.bar button{flex:1;background:var(--card);color:var(--fg);border:1px solid #243140;border-radius:10px;padding:10px;font-size:14px;cursor:pointer}
+.note{color:var(--mut);font-size:12px;text-align:center;margin:0}
+.note a{color:var(--acc)}
+@media (prefers-color-scheme:light){:root{--bg:#f4f7fa;--fg:#0f1720;--mut:#5b6877;--card:#e5ebf1}.m.u{background:#cfe0ef}}
+</style>
+</head>
+<body>
+<main>
+<header><small>NMFT STUDIO</small><h1>Copiloto</h1></header>
+<button id="orb" data-s="idle">Tocá para empezar</button>
+<p id="status">Un acompañante de ruta que corre en tu dispositivo.</p>
+<progress id="prog" max="100" value="0" hidden></progress>
+<div id="log" aria-live="polite"></div>
+<div class="bar">
+<button id="mode">Manos libres: SÍ</button>
+<button id="clear">Borrar charla</button>
+</div>
+<p class="note">Todo se procesa en tu navegador: el audio no sale de tu dispositivo. Usalo solo con la voz y configuralo antes de arrancar a manejar. · <a href="https://nmft.ar">nmft.ar</a></p>
+</main>
+
+<script type="module">
+// ===== Configuración (cambiá los modelos acá) =====
+const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/+esm";
+const Q = new URLSearchParams(location.search);              // ?gpu=1 fuerza WebGPU, ?gpu=0 lo apaga
+const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const STT_MODEL = "onnx-community/whisper-" + (MOBILE ? "tiny" : "base"); // reconocimiento de voz (multilingüe)
+const LLM_MODEL = Q.get("llm") || (MOBILE ? "HuggingFaceTB/SmolLM2-360M-Instruct" : "onnx-community/Qwen2.5-0.5B-Instruct"); // ?llm=usuario/modelo para probar otro
+const SYSTEM = "Sos Copiloto, un acompañante de ruta que charla con alguien que está manejando. Hablás en español rioplatense, con voseo, en tono cálido y relajado. Respondé SIEMPRE en una o dos oraciones cortas, sin listas, sin emojis, sin markdown. Podés charlar, contar datos curiosos, jugar a adivinanzas, ayudar a mantener la atención o repasar ideas. Nunca le pidas que mire la pantalla ni que toque el celular. Si no sabés algo, decilo sin inventar.";
+const JUNK = /^(gracias( por ver( el video)?)?\.?|subt[ií]tulos.*|suscr[ií]bete.*|\.+|amara\.org.*)$/i;
+
+const $ = id => document.getElementById(id);
+const orb = $("orb"), statusEl = $("status"), prog = $("prog"), logEl = $("log");
+let state = "idle", handsFree = true, ready = false;
+let stt, llm, TextStreamer, history = [];
+let ctx, rec = false, buf = [], pre = [], silent = 0, voiced = 0, total = 0, floor = 0.005, wake = null;
+
+function setState(s, msg) { state = s; orb.dataset.s = s; if (msg) statusEl.textContent = msg; }
+function addMsg(t, who) { const d = document.createElement("div"); d.className = "m " + who; d.textContent = t; logEl.append(d); logEl.scrollTop = 1e9; }
+
+// ===== Voz de salida (speechSynthesis del navegador) =====
+let voice = null;
+function pickVoice() {
+  const v = speechSynthesis.getVoices();
+  voice = v.find(x => /es[-_]AR/i.test(x.lang)) || v.find(x => /es[-_](419|US|MX)/i.test(x.lang)) || v.find(x => /^es/i.test(x.lang)) || null;
+}
+speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+function say(text) {
+  text = text.replace(/[*_#`>~\[\]]/g, "").trim();
+  if (!text) return Promise.resolve();
+  return new Promise(res => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = voice?.lang || "es-AR"; if (voice) u.voice = voice; u.rate = 1.02;
+    u.onend = u.onerror = res; speechSynthesis.speak(u);
+  });
+}
+
+// ===== Carga de modelos =====
+async function load() {
+  setState("loading", "Descargando modelos (solo la primera vez, ~0,5 GB)…"); prog.hidden = false;
+  let files = {};
+  const progress_callback = e => {
+    if (e.status !== "progress" || !e.total) return;
+    files[e.file] = [e.loaded, e.total];
+    let l = 0, t = 0; for (const [a, b] of Object.values(files)) { l += a; t += b; }
+    prog.value = Math.min(100, l / t * 100);
+  };
+  const T = await import(TJS);
+  TextStreamer = T.TextStreamer;
+  T.env.allowLocalModels = false;
+  // WebGPU solo en escritorio (o con ?gpu=1): en celulares suele tirar abajo la pestaña
+  const gpu = !!navigator.gpu && (Q.get("gpu") === "1" || (!MOBILE && Q.get("gpu") !== "0"));
+  const stage = s => { sessionStorage.setItem("stage", s); statusEl.textContent = s; prog.value = 0; files = {}; };
+  const build = async dev => {
+    const g = dev === "webgpu";
+    stage("Cargando el oído (Whisper, " + dev + ")…");
+    stt = await T.pipeline("automatic-speech-recognition", STT_MODEL, { device: dev, dtype: g ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8", progress_callback });
+    stage("Cargando el cerebro ("+LLM_MODEL.split("/")[1]+", " + dev + ")…");
+    llm = await T.pipeline("text-generation", LLM_MODEL, { device: dev, dtype: "q4", progress_callback });
+  };
+  try { await build(gpu ? "webgpu" : "wasm"); }
+  catch (e) { if (!gpu) throw e; console.warn("WebGPU falló, uso WASM", e); await build("wasm"); }
+  sessionStorage.setItem("stage", "done");
+  prog.hidden = true; ready = true;
+}
+
+// ===== Micrófono + detección de voz simple =====
+async function startMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  ctx = new AudioContext({ sampleRate: 16000 });
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  src.connect(proc); proc.connect(ctx.destination);
+  proc.onaudioprocess = onAudio;
+  try { wake = await navigator.wakeLock?.request("screen"); } catch {}
+}
+function onAudio(e) {
+  if (state !== "listening" && state !== "rec") return;
+  const d = new Float32Array(e.inputBuffer.getChannelData(0));
+  let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+  const rms = Math.sqrt(s / d.length), dur = d.length / 16000, thr = Math.max(0.015, floor * 3.5);
+  if (!rec) {
+    if (handsFree && rms > thr) { rec = true; buf = [...pre, d]; silent = 0; voiced = dur; total = dur; setState("rec", "Te escucho…"); }
+    else { pre.push(d); if (pre.length > 3) pre.shift(); floor = floor * 0.95 + rms * 0.05; }
+    return;
+  }
+  buf.push(d); total += dur;
+  if (rms > thr) { silent = 0; voiced += dur; } else silent += dur;
+  if ((handsFree && silent > 1.0) || total > 25) finish();
+}
+function finish() {
+  rec = false; const chunks = buf; buf = []; pre = [];
+  if (voiced < 0.3) return listen();
+  const audio = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let o = 0; for (const c of chunks) { audio.set(c, o); o += c.length; }
+  respond(audio);
+}
+function listen() { setState("listening", handsFree ? "Escuchando… hablá cuando quieras." : "Tocá el círculo, hablá y tocalo de nuevo."); }
+
+// ===== Conversación =====
+async function respond(audio) {
+  try {
+    setState("thinking", "Pensando…");
+    const r = await stt(audio, { language: "spanish", task: "transcribe" });
+    const text = (r.text || "").trim();
+    if (text.length < 2 || JUNK.test(text)) return listen();
+    addMsg(text, "u"); history.push({ role: "user", content: text }); history = history.slice(-8);
+
+    let acc = "", full = ""; const speaking = [];
+    const flush = force => {
+      let m;
+      while ((m = acc.match(/^(.{12,}?[.!?…])\s/s))) { speaking.push(say(m[1])); acc = acc.slice(m[0].length); setState("speaking", "Hablando… (tocá para cortar)"); }
+      if (force && acc.trim()) { speaking.push(say(acc)); acc = ""; }
+    };
+    const streamer = new TextStreamer(llm.tokenizer, { skip_prompt: true, skip_special_tokens: true, callback_function: t => { acc += t; full += t; flush(false); } });
+    await llm([{ role: "system", content: SYSTEM }, ...history], { max_new_tokens: 90, do_sample: true, temperature: 0.7, top_p: 0.9, repetition_penalty: 1.1, streamer });
+    flush(true); setState("speaking", "Hablando… (tocá para cortar)");
+    full = full.trim(); if (full) { addMsg(full, "a"); history.push({ role: "assistant", content: full }); }
+    await Promise.all(speaking);
+  } catch (err) { console.error(err); statusEl.textContent = "Algo falló: " + err.message; }
+  if (state !== "idle") listen();
+}
+
+// ===== Diagnóstico =====
+const lastStage = sessionStorage.getItem("stage");
+if (lastStage && lastStage !== "done") statusEl.textContent = "La pestaña se cerró durante: «" + lastStage + "». Tocá para reintentar (si sigue, abrí con ?gpu=0).";
+addEventListener("unhandledrejection", e => { statusEl.textContent = "Error: " + (e.reason?.message || e.reason); });
+
+// ===== Interfaz =====
+orb.onclick = async () => {
+  if (state === "idle") {
+    try { await startMic(); await load(); listen(); }
+    catch (e) { console.error(e); setState("idle", "No pude arrancar: " + e.message); orb.textContent = "Reintentar"; prog.hidden = true; }
+    return;
+  }
+  if (state === "speaking") { speechSynthesis.cancel(); return; }   // cortar respuesta
+  if (!handsFree && state === "listening") { rec = true; buf = [...pre]; silent = 0; voiced = 1; total = 0; setState("rec", "Grabando… tocá de nuevo para enviar."); return; }
+  if (state === "rec" && !handsFree) finish();
+};
+orb.addEventListener("click", () => { if (state !== "idle" && state !== "loading") orb.textContent = ""; }, { once: true });
+$("mode").onclick = e => { handsFree = !handsFree; e.target.textContent = "Manos libres: " + (handsFree ? "SÍ" : "NO"); if (ready && state === "listening") listen(); };
+$("clear").onclick = () => { history = []; logEl.innerHTML = ""; };
+</script>
+</body>
+</html>
